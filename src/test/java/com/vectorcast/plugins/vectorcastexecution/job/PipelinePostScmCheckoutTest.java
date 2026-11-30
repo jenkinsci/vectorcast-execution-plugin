@@ -73,6 +73,7 @@ class PipelinePostScmCheckoutTest {
         String remote = repository.toUri().toASCIIString();
         String pipeline = """
                 def VC = [usingSCM: true, postSCMSteps: 'echo post-scm > post_scm_marker.txt', setup: '', useCI: false]
+                def VectorCASTExecution = [getRunCommands: { config, cmds -> cmds }]
                 def scmStep() { git url: '%s', branch: 'main' }
                 def runCommands(cmds) {
                     if (isUnix()) {

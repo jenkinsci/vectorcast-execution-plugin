@@ -79,6 +79,13 @@
 
   <dependencies>
 
+    <!-- Generates the META-INF extension index Jenkins uses to discover @Extension classes. -->
+    <dependency>
+      <groupId>org.jenkins-ci</groupId>
+      <artifactId>annotation-indexer</artifactId>
+      <scope>provided</scope>
+    </dependency>
+
     <dependency>
       <groupId>com.github.spotbugs</groupId>
       <artifactId>spotbugs-annotations</artifactId>
