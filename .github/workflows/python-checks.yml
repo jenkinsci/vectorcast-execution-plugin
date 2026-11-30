@@ -15,9 +15,22 @@ jobs:
           python-version: '3.11'
       - name: Check Python syntax
         run: python -m compileall -q src/main/resources/scripts src/test/python
-      # The full Python suite needs VectorCAST's vpython and DataAPI; hosted runners
-      # can run the serializer tests without that proprietary runtime.
-      - name: Test JUnit XML serialization
-        run: python -m unittest discover -s src/test/python -p 'test_report_xml_writer.py' -v
-      - name: Test CBT console parsing
-        run: python -m unittest discover -s src/test/python -p 'test_parse_console_for_cbt.py' -v
+      # The full Python suite needs VectorCAST's vpython and DataAPI. These tests
+      # run on hosted Python and exercise the scripts without a VectorCAST install.
+      - name: Install Python coverage tool
+        run: python -m pip install coverage==7.17.2
+      - name: Test and measure Python scripts
+        run: |
+          python -m coverage run --branch --source=src/main/resources/scripts -m unittest discover -s src/test/python -p 'test_report_xml_writer.py' -v
+          python -m coverage run --append --branch --source=src/main/resources/scripts -m unittest discover -s src/test/python -p 'test_parse_console_for_cbt.py' -v
+          python -m coverage run --append --branch --source=src/main/resources/scripts -m unittest discover -s src/test/python -p 'test_getjobs.py' -v
+          python -m coverage run --append --branch --source=src/main/resources/scripts -m unittest discover -s src/test/python -p 'test_archive_extract_reports.py' -v
+          python -m coverage run --append --branch --source=src/main/resources/scripts -m unittest discover -s src/test/python -p 'test_patch_rgw_directory.py' -v
+          python -m coverage run --append --branch --source=src/main/resources/scripts -m unittest discover -s src/test/python -p 'test_pclp_gitlab_report.py' -v
+          python -m coverage report
+          python -m coverage xml -o python-script-coverage.xml
+      - name: Upload Python script coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-script-coverage
+          path: python-script-coverage.xml

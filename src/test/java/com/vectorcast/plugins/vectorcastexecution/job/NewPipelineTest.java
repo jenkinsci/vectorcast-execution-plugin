@@ -157,6 +157,17 @@ public class NewPipelineTest {
 
         NewPipelineJob job = setupTestBasic(jsonForm, rule);
         checkAdditionalTools(job, "hello squore test world", "call lint_my_code.bat", "lint_results.xml");
+
+        String generatedConfig = ((hudson.model.AbstractItem) job.getFolder().getItem(job.getProjectName()))
+                .getConfigFile()
+                .asString();
+        assertTrue(generatedConfig.contains("def VC_usePCLintPlus = true"));
+        assertTrue(generatedConfig.contains("def VC_pclpCommand = 'call lint_my_code.bat'"));
+        assertTrue(generatedConfig.contains("def VC_pclpResultsPattern = 'lint_results.xml'"));
+        assertTrue(generatedConfig.contains("def VC_useSquore = true"));
+        assertTrue(generatedConfig.contains("def VC_squoreCommand = \"hello squore test world\""));
+        assertTrue(generatedConfig.contains("archiveArtifacts(allowEmptyArchive: true,artifacts: VC.pclpRsltPattern)"));
+        assertTrue(generatedConfig.contains("artifacts: 'xml_data/squore_results*.xml'"));
     }
 
     @Test

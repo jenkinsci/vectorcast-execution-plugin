@@ -82,6 +82,13 @@ def displayVersion():
         print("Can't Read Version of Jenkins Integration. See console log.")
 
 
+def set_manage_project_directory(manage_project):
+    """Set the DataAPI project-directory environment variable from a .vcm path."""
+    project_directory = os.path.splitext(os.path.abspath(manage_project))[0]
+    os.environ['VCAST_MANAGE_PROJECT_DIRECTORY'] = project_directory
+    return project_directory
+
+
 class VectorCASTExecute(object):
 
     def detect_ci_tool(self):
@@ -789,7 +796,7 @@ if __name__ == '__main__':
     if args.ci:
         os.environ['VCAST_USE_CI_LICENSES'] = "1"
 
-    os.environ['VCAST_MANAGE_PROJECT_DIRECTORY'] = os.path.abspath(args.ManageProject).rsplit(".",1)[0]
+    set_manage_project_directory(args.ManageProject)
 
     if not os.path.isfile(args.ManageProject):
         print ("Manage project (.vcm file) provided does not exist: " + args.ManageProject)

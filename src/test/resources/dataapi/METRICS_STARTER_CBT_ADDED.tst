@@ -1,0 +1,13 @@
+TEST.UNIT:metrics_starter
+TEST.SUBPROGRAM:isPositive
+TEST.NEW
+TEST.NAME:isPositiveZero
+TEST.VALUE:metrics_starter.isPositive.x:0
+TEST.EXPECTED:metrics_starter.isPositive.return:0
+TEST.END
+TEST.SUBPROGRAM:isNegative
+TEST.NEW
+TEST.NAME:isNegativeZero
+TEST.VALUE:metrics_starter.isNegative.x:0
+TEST.EXPECTED:metrics_starter.isNegative.return:0
+TEST.END

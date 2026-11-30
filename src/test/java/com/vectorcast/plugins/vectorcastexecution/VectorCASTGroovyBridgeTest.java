@@ -102,6 +102,82 @@ class VectorCASTGroovyBridgeTest {
     }
 
     @Test
+    void pipelineFailureLogProducesAFailurePlan() {
+        CpsScript script = mock(CpsScript.class);
+        VectorCASTLogsBridge logs = new VectorCASTLogsBridge(script);
+        VectorCASTUtilsBridge utils = new VectorCASTUtilsBridge(script);
+        Map<String, Object> vc = Map.of(
+                "mpName", "Project.vcm",
+                "utilsDsl", utils,
+                "useCBT", false);
+        Map<String, Object> inputs = Map.of(
+                "foundKeywords", "Environment was not successfully built",
+                "failure_flag", true,
+                "unstable_flag", false,
+                "fullReportHtml", "full report",
+                "metricsReportHtml", "metrics report");
+
+        Object result = logs.checkBuildLogPlan(vc, inputs);
+
+        assertInstanceOf(Map.class, result);
+        Map<?, ?> plan = (Map<?, ?>) result;
+        assertEquals("FAILURE", plan.get("setResult"));
+        assertEquals(
+                "Raising Error: Problematic data found in console output, search the console output for the following phrases: "
+                        + "Environment was not successfully built",
+                plan.get("failMessage").toString());
+        assertTrue(plan.get("cleanupCmds").toString().contains("Project_full_report.html_tmp"));
+    }
+
+    @Test
+    void successfulPipelineLogPlanCombinesFullAndMetricsReports() {
+        VectorCASTLogsBridge logs = new VectorCASTLogsBridge(mock(CpsScript.class));
+        VectorCASTUtilsBridge utils = new VectorCASTUtilsBridge(mock(CpsScript.class));
+        Map<String, Object> vc = Map.of(
+                "mpName", "Project.vcm",
+                "utilsDsl", utils,
+                "useCBT", false);
+
+        Map<?, ?> plan = (Map<?, ?>) logs.checkBuildLogPlan(vc, Map.of(
+                "fullReportHtml", "full report html",
+                "metricsReportHtml", "metrics report html"));
+
+        assertNull(plan.get("setResult"));
+        assertNull(plan.get("failMessage"));
+        assertEquals("icon-document icon-xlg", plan.get("summaryIcon"));
+        assertTrue(plan.get("summaryHtml").toString().contains("full report html"));
+        assertTrue(plan.get("summaryHtml").toString().contains("metrics report html"));
+    }
+
+    @Test
+    void missingCbtSummaryAndUnstableLogAreReportedInTheReturnedPlan() {
+        VectorCASTLogsBridge logs = new VectorCASTLogsBridge(mock(CpsScript.class));
+        VectorCASTUtilsBridge utils = new VectorCASTUtilsBridge(mock(CpsScript.class));
+        Map<String, Object> vc = Map.of(
+                "mpName", "Project.vcm",
+                "utilsDsl", utils,
+                "useCBT", true);
+
+        Map<?, ?> missingReportPlan = (Map<?, ?>) logs.checkBuildLogPlan(vc, Map.of(
+                "fullReportHtml", "full report html",
+                "metricsReportHtml", "metrics report html"));
+        assertEquals("UNSTABLE", missingReportPlan.get("setResult"));
+        assertEquals("General Failure", missingReportPlan.get("summaryHtml"));
+
+        Map<?, ?> unstablePlan = (Map<?, ?>) logs.checkBuildLogPlan(vc, Map.of(
+                "combinedIncrHtml", "combined incremental report",
+                "fullReportHtml", "full report html",
+                "metricsReportHtml", "metrics report html",
+                "unitTestFailCount", " 2 ",
+                "foundKeywords", "Unapplied Test Data",
+                "unstable_flag", true));
+        assertNull(unstablePlan.get("setResult"));
+        assertTrue(unstablePlan.get("descriptionAppend").toString().contains(
+                "Failed test cases, Junit will mark at least as UNSTABLE"));
+        assertTrue(unstablePlan.get("unstableMessage").toString().contains("Unapplied Test Data"));
+    }
+
+    @Test
     void utilsBridgeForwardsEnvironmentInformation() {
         CpsScript script = mock(CpsScript.class);
         List<String> expected = List.of("unit", "system");

@@ -261,6 +261,12 @@ public class NewSingleJobTest {
         checkReferenceBuildPublisher(publisherList, 3);
         checkCoveragePlugin(publisherList, 4);
         checkAdditionalTools(job, "hello squore test world", "call lint_my_code.bat", "lint_results.xml");
+
+        VectorCASTCommand command = job.getTopProject().getBuildersList().get(VectorCASTCommand.class);
+        assertTrue(command.getWinCommand().contains("call lint_my_code.bat"));
+        assertTrue(command.getWinCommand().contains("hello squore test world"));
+        assertTrue(command.getUnixCommand().contains("call lint_my_code.bat"));
+        assertTrue(command.getUnixCommand().contains("hello squore test world"));
     }
 
     @Test

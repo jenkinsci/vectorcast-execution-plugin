@@ -17,6 +17,18 @@ from report_xml import JUnitReport
 
 
 class ReportXmlTest(unittest.TestCase):
+    @staticmethod
+    def junit_testcase_placeholder(**overrides):
+        attributes = {
+            "is_csv_map": False,
+            "is_vct_map": False,
+            "is_coded_tests_map": False,
+            "variant_logic": [],
+            "execution_status": "EXEC_SUCCESS_PASS",
+        }
+        attributes.update(overrides)
+        return SimpleNamespace(**attributes)
+
     def test_standalone_environment_generates_only_junit(self):
         for api in (object(), None):
             with self.subTest(api_available=api is not None):
@@ -125,6 +137,26 @@ class ReportXmlTest(unittest.TestCase):
         self.assertEqual('unit &.function <.test <& "one"', case.get("name"))
         self.assertIsNotNone(case.find("failure"))
         self.assertIn("Execution Report disabled", case.find("system-out").text)
+
+    def test_coded_test_map_is_filtered_from_junit_cases(self):
+        generator = object.__new__(GenerateXml)
+
+        self.assertTrue(generator.isTcPlaceHolder(
+            self.junit_testcase_placeholder(is_coded_tests_map=True)))
+
+    def test_variant_logic_false_placeholder_is_filtered(self):
+        generator = object.__new__(GenerateXml)
+
+        self.assertTrue(generator.isTcPlaceHolder(self.junit_testcase_placeholder(
+            variant_logic=["variant condition"],
+            execution_status="EXEC_VARIANT_LOGIC_FALSE")))
+
+    def test_other_variant_logic_result_is_not_filtered(self):
+        generator = object.__new__(GenerateXml)
+
+        self.assertFalse(generator.isTcPlaceHolder(self.junit_testcase_placeholder(
+            variant_logic=["variant condition"],
+            execution_status="EXEC_SUCCESS_PASS")))
 
 
 if __name__ == "__main__":

@@ -57,7 +57,7 @@ encFmt = getVectorCASTEncoding()
 
 vgByFunction = {}
 
-def write_xml(x, name, verbose = False):
+def write_xml(x, name, verbose = True):
 
     if verbose:
         print(etree.tostring(x,pretty_print=True))
@@ -97,7 +97,7 @@ def getCoveredFunctionCount(source):
 
     return funcCovTotal, funcTotal
 
-def getFileXML(testXml, coverAPI, verbose = False, extended = False, source_root = ""):
+def getFileXML(testXml, coverAPI, verbose = True, extended = False, source_root = ""):
 
     try:
         prj_dir = os.environ['CI_PROJECT_DIR'].replace("\\","/") + "/"
@@ -124,7 +124,12 @@ def getFileXML(testXml, coverAPI, verbose = False, extended = False, source_root
         except ValueError:
             repoFilePath = tmpPath.as_posix()
     
-    branch_totals = float(coverAPI.metrics.branches + coverAPI.metrics.mcdc_branches)
+    # Cobertura conditions are attached to source lines, so include both
+    # regular and MC/DC branch outcomes. MC/DC pairs remain a separate extended
+    # metric because they measure independence pairs, not branch outcomes.
+    branch_totals = float(
+        coverAPI.metrics.branches + coverAPI.metrics.mcdc_branches
+    )
     branch_covered = float(
         coverAPI.metrics.max_covered_branches +
         coverAPI.metrics.max_covered_mcdc_branches +
@@ -171,7 +176,7 @@ def getFileXML(testXml, coverAPI, verbose = False, extended = False, source_root
         if coverAPI.metrics.statements > 0:
             file.attrib['line-rate'] = str(statement_pct)
 
-        if coverAPI.metrics.branches:
+        if coverAPI.metrics.branches or coverAPI.metrics.mcdc_branches:
             file.attrib['branch-rate'] = str(branch_pct)
 
         if extended:
@@ -298,6 +303,73 @@ def has_anything_covered(line):
         line.metrics.max_annotations_functions +
         line.metrics.max_annotations_function_calls)
 
+
+def get_legacy_mcdc_branch_adjustments(fileApi):
+    """Restore per-line MC/DC branch counts omitted by older DataAPI adapters.
+
+    Older Cover DataAPI versions expose MC/DC branch totals on SourceFunction,
+    and the individual branch decisions, but leave line.metrics.mcdc_branches
+    at zero. Keep the ordinary branch count on the branch decision line and
+    move the function's remaining MC/DC branch count onto its MC/DC decision
+    line so Cobertura line totals agree with the source/function totals.
+    """
+    lines = list(fileApi.iterate_coverage())
+    if any(line.metrics.mcdc_branches for line in lines):
+        return {}
+
+    lines_by_number = {line.line_number: line for line in lines}
+    adjustments = defaultdict(lambda: [0, 0])
+    for function in fileApi.functions:
+        if not function.metrics.mcdc_branches:
+            continue
+
+        decisions = [decision
+                     for instrumented in function.instrumented_functions
+                     for decision in instrumented.mcdc_decisions]
+        mcdc_decisions = [decision for decision in decisions
+                          if not decision.is_branch and decision.num_branches]
+        if len(mcdc_decisions) != 1:
+            # The legacy API has only function totals for multiple decisions,
+            # so it cannot reliably distribute covered branches among lines.
+            continue
+
+        decision = mcdc_decisions[0]
+        line = lines_by_number.get(decision.start_line)
+        if line is None:
+            continue
+
+        covered_branch_decisions = 0
+        for branch_decision in decisions:
+            if not branch_decision.is_branch:
+                continue
+            branch_line = lines_by_number.get(branch_decision.start_line)
+            if branch_line is not None:
+                covered_branch_decisions += (
+                    branch_line.metrics.max_covered_branches +
+                    branch_line.metrics.max_annotations_branches +
+                    branch_line.metrics.max_covered_mcdc_branches +
+                    branch_line.metrics.max_annotations_mcdc_branches
+                )
+
+        target_covered = max(
+            0,
+            function.metrics.max_covered_mcdc_branches +
+            function.metrics.max_annotations_mcdc_branches -
+            covered_branch_decisions,
+        )
+        current_covered = (
+            line.metrics.max_covered_branches +
+            line.metrics.max_covered_mcdc_branches +
+            line.metrics.max_annotations_branches +
+            line.metrics.max_annotations_mcdc_branches
+        )
+        adjustments[decision.start_line][0] += (
+            decision.num_branches - line.metrics.branches - line.metrics.mcdc_branches
+        )
+        adjustments[decision.start_line][1] += target_covered - current_covered
+
+    return adjustments
+
 def get_lis_mcdc_pairs_by_line(file_api):
     """Recover pairs omitted by the LIS SourceLine metrics adapter.
 
@@ -345,6 +417,7 @@ def processStatementBranchMCDC(fileApi, lines, extended = False):
     linesCovered = 0
 
     lis_pairs = get_lis_mcdc_pairs_by_line(fileApi) if extended else {}
+    legacy_mcdc_branches = get_legacy_mcdc_branch_adjustments(fileApi)
 
     for line in fileApi.iterate_coverage():
         pair_counts = lis_pairs.get(line.line_number, (0, 0))
@@ -372,16 +445,17 @@ def processStatementBranchMCDC(fileApi, lines, extended = False):
         branchPct = -1.0
         totalBr = 0
         coverBr = 0
+        legacy_total, legacy_covered = legacy_mcdc_branches.get(line.line_number, (0, 0))
 
-        if line.metrics.branches + line.metrics.mcdc_branches:
-            totalBr = line.metrics.branches + line.metrics.mcdc_branches
-            if (line.metrics.max_covered_branches + line.metrics.max_covered_mcdc_branches) > 0:
-                coverBr = line.metrics.max_covered_branches + line.metrics.max_covered_mcdc_branches
-            elif (line.metrics.max_covered_branches + line.metrics.max_covered_mcdc_branches) > 0:
-                coverBr = line.metrics.max_covered_branches + line.metrics.max_covered_mcdc_branches
-            else:
-                coverBr = 0
-
+        if line.metrics.branches + line.metrics.mcdc_branches + legacy_total:
+            totalBr = line.metrics.branches + line.metrics.mcdc_branches + legacy_total
+            coverBr = (
+                line.metrics.max_covered_branches +
+                line.metrics.max_covered_mcdc_branches +
+                line.metrics.max_annotations_branches +
+                line.metrics.max_annotations_mcdc_branches +
+                legacy_covered
+            )
             branchPct = (coverBr * 100 ) / totalBr
 
         ## mcdc pair
@@ -411,21 +485,17 @@ def processStatementBranchMCDC(fileApi, lines, extended = False):
             fcPctString = str(fcPct) + "% (" + str(coverFc) + "/" + str(totalFc) + ")"
 
         ## has branches
-        hasBranches = False
+        hasBranchesOrPairs = False
         pairPctString = None
         branchPctString = None
-        if line.metrics.branches + line.metrics.mcdc_branches + totalPr:
-            hasBranches = True
-            if branchPct == -1:
-                branchPctString = "0.0% (0/0)"
-            else:
+        if totalBr or totalPr:
+            hasBranchesOrPairs = True
+            if totalBr:
                 branchPctString = str(branchPct) + "% (" + str(coverBr) + "/" + str(totalBr) + ")"
-            if pairPct == -1:
-                pairPctString = None
-            else:
+            if totalPr:
                 pairPctString = str(pairPct) + "% (" + str(coverPr) + "/" + str(totalPr) + ")"
 
-        if hasBranches or hasFc:
+        if hasBranchesOrPairs or hasFc:
             covEle = getBranchMcdcPairFcCoverageElementXML(lines, line, branchPctString, pairPctString, fcPctString, extended)
 
     return linesCovered, linesTotal
@@ -461,8 +531,12 @@ def procesCoverage(coverXML, coverApi, extended = False, source_root = ""):
                 func.metrics.statements)
 
             func_total_br = func.metrics.branches + func.metrics.mcdc_branches
-            func_cov_br   = func.metrics.max_covered_branches + func.metrics.max_covered_mcdc_branches
-            func_cov_br  += func.metrics.max_annotations_branches + func.metrics.max_annotations_mcdc_branches
+            func_cov_br   = (
+                func.metrics.max_covered_branches +
+                func.metrics.max_covered_mcdc_branches +
+                func.metrics.max_annotations_branches +
+                func.metrics.max_annotations_mcdc_branches
+            )
             func_branch_rate = 0.0
             if func_total_br > 0:
                 func_branch_rate = float(func_cov_br) / float(func_total_br)
@@ -551,7 +625,7 @@ def source_file_directory(api, project_file=None):
             os.chdir(previous)
 
 
-def runCoverageResultsMP(packages, mpFile, verbose = False, extended=False, source_root = ""):
+def runCoverageResultsMP(packages, mpFile, verbose = True, extended=False, source_root = ""):
 
     vcproj = VCProjectApi(mpFile)
     api = vcproj.project.cover_api
@@ -564,7 +638,7 @@ def runCoverageResultsMP(packages, mpFile, verbose = False, extended=False, sour
 
     return results
 
-def runCoberturaResults(packages, api, verbose = False, extended = False, source_root = ""):
+def runCoberturaResults(packages, api, verbose = True, extended = False, source_root = ""):
 
     total_br = 0
     total_st = 0
@@ -691,13 +765,10 @@ def runCoberturaResults(packages, api, verbose = False, extended = False, source
 
                 if file.has_statement_coverage:
                     package.attrib['line-rate'] = str(line_rate)
-                if file.has_branch_coverage:
+                if file.has_branch_coverage or file.has_mcdc_coverage:
                     package.attrib['branch-rate'] = str(branch_rate)
 
                 if extended:
-                    if file.has_branch_coverage or file.has_mcdc_coverage:
-                        package.attrib['branch-rate'] = str(branch_rate)
-
                     if file.has_mcdc_coverage:
                         mcdcPairPercentStr = "{:.2f}% ({} / {})".format(
                             MCDC_rate * 100.0, pkg_cov_mcdc, pkg_total_mcdc
@@ -745,16 +816,20 @@ def runCoberturaResults(packages, api, verbose = False, extended = False, source
 
         total_br += file.metrics.branches + file.metrics.mcdc_branches
         total_st += file.metrics.statements
-        cov_br   += file.metrics.max_covered_branches + file.metrics.max_covered_mcdc_branches
-        cov_br   += file.metrics.max_annotations_branches + file.metrics.max_annotations_mcdc_branches
+        cov_br   += (file.metrics.max_covered_branches +
+                     file.metrics.max_covered_mcdc_branches +
+                     file.metrics.max_annotations_branches +
+                     file.metrics.max_annotations_mcdc_branches)
         cov_st   += file.metrics.max_covered_statements + file.metrics.max_annotations_statements
 
         pkg_total_br += file.metrics.branches + file.metrics.mcdc_branches
         pkg_total_st += file.metrics.statements
 
 
-        pkg_cov_br += file.metrics.max_covered_branches + file.metrics.max_covered_mcdc_branches
-        pkg_cov_br += file.metrics.max_annotations_branches + file.metrics.max_annotations_mcdc_branches
+        pkg_cov_br += (file.metrics.max_covered_branches +
+                       file.metrics.max_covered_mcdc_branches +
+                       file.metrics.max_annotations_branches +
+                       file.metrics.max_annotations_mcdc_branches)
         pkg_cov_st += file.metrics.max_covered_statements + file.metrics.max_annotations_statements
 
         vg     += file.metrics.complexity
@@ -896,7 +971,7 @@ def runCoberturaResults(packages, api, verbose = False, extended = False, source
     )
 
 def generateCoverageResults(inFile, azure = False, xml_data_dir = "xml_data", 
-        verbose = False, extended = False, source_root = "", covToDisplay="statement"):
+        verbose = True, extended = False, source_root = "", covToDisplay="statement"):
 
     cwd = os.getcwd()
     xml_data_dir = os.path.join(cwd,xml_data_dir)
@@ -1039,13 +1114,21 @@ def generateCoverageResults(inFile, azure = False, xml_data_dir = "xml_data",
     if FC_rate     != -1.0: print ("function calls: {:.2f}% ({:d} out of {:d})".format(FC_rate*100.0, cov_fc, total_fc))
     if MCDC_rate   != -1.0: print ("mcdc pairs: {:.2f}% ({:d} out of {:d})".format(MCDC_rate*100.0, cov_mcdc, total_mcdc))
 
-    # use selected coverage from --covToDisplay option
+    # use selected coverage from --covToDisplay option, falling back when a
+    # project does not collect that metric (for example, branch-only coverage).
     coverage_to_display = {
         "statement": (statement_rate, "statements"),
-        "branch": (branch_rate, "branch"),
+        "branch": (branch_rate, "branches"),
         "mcdc": (MCDC_rate, "mcdc pairs"),
         "function": (func_rate, "functions"),
         "functioncall": (FC_rate, "function calls"),
+    }
+    coverage_type_names = {
+        "statement": "statement coverage",
+        "branch": "branch coverage",
+        "mcdc": "MC/DC pair coverage",
+        "function": "function coverage",
+        "functioncall": "function call coverage",
     }
     if covToDisplay in coverage_to_display:
         selected_rate, coverage_name = coverage_to_display[covToDisplay]
@@ -1053,7 +1136,35 @@ def generateCoverageResults(inFile, azure = False, xml_data_dir = "xml_data",
             print("coverage: {:.2f}% of {}".format(
                 selected_rate * 100.0, coverage_name))
         else:
-            print(f"[ERROR] selected coverage {covToDisplay} has no coverage metrics")
+            available_coverage = [
+                (metric, name, rate)
+                for metric, (rate, name) in coverage_to_display.items()
+                if rate != -1.0
+            ]
+            if available_coverage:
+                available_names = ", ".join(
+                    coverage_type_names[metric]
+                    for metric, _, _ in available_coverage
+                )
+                fallback_metric, _, fallback_rate = available_coverage[0]
+                print(
+                    "[WARNING] No {} in project; available metrics: {}. "
+                    "Reporting {} instead.".format(
+                        coverage_type_names[covToDisplay],
+                        available_names,
+                        coverage_type_names[fallback_metric],
+                    )
+                )
+                print("coverage: {:.2f}% of {}".format(
+                    fallback_rate * 100.0,
+                    coverage_to_display[fallback_metric][1]))
+            else:
+                print(
+                    "[WARNING] No {} in project and no other coverage "
+                    "metrics are available.".format(
+                        coverage_type_names[covToDisplay]
+                    )
+                )
         
     if complexity       != -1.0: print ("complexity: {:d}".format(complexity))
     source = etree.SubElement(sources, "source")
@@ -1083,6 +1194,6 @@ if __name__ == '__main__':
     inFile = args.ManageProject
     xml_data_dir = args.xml_data_dir
 
-    generateCoverageResults(inFile, azure, xml_data_dir = "xml_data", verbose = False, extended = extended)
+    generateCoverageResults(inFile, azure, xml_data_dir = "xml_data", verbose = True, extended = extended)
 
 
